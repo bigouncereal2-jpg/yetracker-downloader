@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
     QFrame, QDialog, QSizePolicy,
 )
 
+import app_paths
 import cover_art
 import downloader
 import library_sync
@@ -358,8 +359,7 @@ class YeTrackerStudioWindow(QMainWindow):
         self.setMinimumSize(940, 680)
         self.setWindowIcon(StudioIconFactory.create_app_icon())
 
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        self.cache_dir = os.path.join(base_dir, "cache")
+        self.cache_dir = app_paths.cache_root()
         self.thumbs_dir = os.path.join(self.cache_dir, "thumbs")
         os.makedirs(self.thumbs_dir, exist_ok=True)
         self.default_downloads = os.path.join(os.path.expanduser("~"), "Downloads", "YeTracker")
@@ -2726,8 +2726,7 @@ class YeTrackerStudioWindow(QMainWindow):
 
 
 def _report_crash(exc: BaseException) -> None:
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    log_path = os.path.join(base_dir, "crash.log")
+    log_path = os.path.join(app_paths.data_root(), "crash.log")
     tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
     try:
         with open(log_path, "w", encoding="utf-8") as f:
@@ -2747,12 +2746,18 @@ def _report_crash(exc: BaseException) -> None:
 
 def main() -> None:
     try:
+        if os.name == "nt":
+            try:
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("YeTracker.Studio.App")
+            except Exception:
+                pass
         app = QApplication.instance()
         owns_app = app is None
         if owns_app:
             app = QApplication(sys.argv)
         app.setStyle("Fusion")
         app.setApplicationName("YeTracker Studio")
+        app.setWindowIcon(StudioIconFactory.create_app_icon())
         win = YeTrackerStudioWindow()
         win.show()
         if owns_app:

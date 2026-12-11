@@ -9,5 +9,9 @@ crash.log
 *.tmp
 .yetracker_manifest.json
 assets/studio_bg_active.png
+build/
+dist/
+*.spec
+*.exe
 .DS_Store
 Thumbs.db

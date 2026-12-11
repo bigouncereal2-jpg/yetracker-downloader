@@ -13,6 +13,7 @@ from mutagen.id3 import ID3, APIC, TIT2, TPE1, TALB, TRCK, TYER
 from mutagen.easyid3 import EasyID3
 from mutagen.mp4 import MP4, MP4Cover
 
+import app_paths
 import cover_art
 import library_sync
 
@@ -492,8 +493,7 @@ def download_album(album_name, tracks, base_output_dir, cache_dir=None, custom_c
 
     if not cover_bytes:
         if not cache_dir:
-            base_dir = os.path.dirname(os.path.abspath(__file__))
-            cache_dir = os.path.join(base_dir, "cache")
+            cache_dir = app_paths.cache_root()
         try:
             cover_bytes = cover_art.get_or_create_album_cover(album_name, target_dir, cache_dir=cache_dir, status_callback=status_callback)
         except Exception:

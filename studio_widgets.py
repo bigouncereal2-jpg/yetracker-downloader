@@ -15,9 +15,10 @@ from PyQt6.QtWidgets import (
     QAbstractItemView, QComboBox, QListView,
 )
 
+import app_paths
 from era_themes import EraTheme, DEFAULT_BRASS_THEME, resolve_era_theme
 
-ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+ASSETS_DIR = os.path.join(app_paths.resource_root(), "assets")
 
 
 def asset_path(filename: str) -> str:

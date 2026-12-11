@@ -16,7 +16,9 @@ SPREADSHEET_ID = "1shKl9S-r5d1vgzYGSEyWflyyn0LS_AKJ7Ydjsczbb0Y"
 ART_GID = "1219860820"
 ART_CACHE_TTL_SECONDS = 1800
 OFFICIAL_COVERS_DIRNAME = "official_covers"
-CUSTOM_COVERS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "custom_covers")
+import app_paths
+
+CUSTOM_COVERS_DIR = os.path.join(app_paths.resource_root(), "assets", "custom_covers")
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
 BUNDLED_ERA_COVERS: dict[str, tuple[str, str]] = {

@@ -2,6 +2,7 @@ import os
 import sys
 import argparse
 
+import app_paths
 import tracker
 import downloader
 
@@ -10,8 +11,7 @@ def run_cli():
     print("        YE TRACKER ALBUM DOWNLOADER (CLI MODE)")
     print("=" * 60)
     
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    cache_dir = os.path.join(base_dir, "cache")
+    cache_dir = app_paths.cache_root()
     
     print("\n[+] Fetching latest catalogue from yetracker.net / Google Sheets...")
     unreleased = tracker.load_unreleased_catalog(cache_dir=cache_dir)
