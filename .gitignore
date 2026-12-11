@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+cache/
+crash.log
+*.part
+*.tmp
+.yetracker_manifest.json
+assets/studio_bg_active.png
+.DS_Store
+Thumbs.db
