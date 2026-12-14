@@ -1,6 +1,8 @@
 import os
 import io
 import re
+import shutil
+import tempfile
 import time
 import urllib.request
 import urllib.parse
@@ -32,6 +34,44 @@ WMP_INCOMPATIBLE_EXTENSIONS = {
     ".wv",
     ".aif",
     ".aiff"
+}
+
+VIDEO_TO_AUDIO_EXTENSIONS = {
+    ".mp4",
+    ".m4v",
+    ".mov",
+    ".mkv",
+    ".avi",
+    ".webm",
+    ".flv",
+    ".wmv",
+    ".mpeg",
+    ".mpg",
+    ".3gp",
+}
+
+NON_MEDIA_EXTENSIONS = {
+    ".zip",
+    ".rar",
+    ".7z",
+    ".tar",
+    ".gz",
+    ".bz2",
+    ".xz",
+    ".pdf",
+    ".txt",
+    ".md",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".webp",
+    ".gif",
+    ".bmp",
+    ".svg",
+    ".html",
+    ".htm",
+    ".json",
+    ".csv",
 }
 
 AUDIO_EXTENSIONS = {
@@ -77,61 +117,129 @@ def _hidden_subprocess_kwargs():
     return kwargs
 
 
+def _atomic_publish(src_path, dst_path):
+    os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+    for attempt in range(6):
+        try:
+            os.replace(src_path, dst_path)
+            return
+        except PermissionError:
+            if os.path.exists(dst_path):
+                try:
+                    os.chmod(dst_path, 0o666)
+                except Exception:
+                    pass
+            if attempt < 5:
+                time.sleep(0.15 * (attempt + 1))
+                continue
+        except OSError:
+            break
+
+    tmp_dst = dst_path + ".ytstage"
+    try:
+        shutil.copy2(src_path, tmp_dst)
+        for attempt in range(6):
+            try:
+                os.replace(tmp_dst, dst_path)
+                break
+            except PermissionError:
+                if os.path.exists(dst_path):
+                    try:
+                        os.chmod(dst_path, 0o666)
+                    except Exception:
+                        pass
+                if attempt < 5:
+                    time.sleep(0.15 * (attempt + 1))
+                else:
+                    raise
+    finally:
+        if os.path.exists(tmp_dst):
+            try:
+                os.remove(tmp_dst)
+            except Exception:
+                pass
+        if os.path.exists(src_path):
+            try:
+                os.remove(src_path)
+            except Exception:
+                pass
+
+
+def _normalize_cover_bytes(cover_bytes, mime_type="image/jpeg"):
+    if not cover_bytes:
+        return None, "image/jpeg"
+    if cover_bytes.startswith(b"\xff\xd8\xff") and mime_type == "image/jpeg":
+        return cover_bytes, "image/jpeg"
+    if cover_bytes.startswith(b"\x89PNG\r\n\x1a\n") and mime_type == "image/png":
+        return cover_bytes, "image/png"
+    try:
+        with Image.open(io.BytesIO(cover_bytes)) as img:
+            buf = io.BytesIO()
+            img.convert("RGB").save(buf, format="JPEG", quality=92)
+            return buf.getvalue(), "image/jpeg"
+    except Exception:
+        if cover_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            return cover_bytes, "image/png"
+        return cover_bytes, "image/jpeg"
+
+
 def convert_audio_to_mp3(file_path, ffmpeg_exe):
     folder = os.path.dirname(file_path)
     base_name = os.path.splitext(os.path.basename(file_path))[0]
     target_mp3 = os.path.join(folder, base_name + ".mp3")
-
     is_same = os.path.normpath(file_path).lower() == os.path.normpath(target_mp3).lower()
-    temp_target = os.path.join(folder, base_name + "_temp_conv.mp3") if is_same else target_mp3
 
-    source_input = file_path
-    temp_cleaned = None
+    stage_dir = tempfile.mkdtemp(prefix="yetracker_conv_")
     try:
-        with open(file_path, "rb") as f:
-            header_sample = f.read(10)
-            if header_sample.startswith(b"ID3"):
-                tag_len = (header_sample[6] << 21) | (header_sample[7] << 14) | (header_sample[8] << 7) | header_sample[9]
-                f.seek(tag_len + 10)
-                next_bytes = f.read(64)
-                if b"ftyp" in next_bytes or b"RIFF" in next_bytes or b"OggS" in next_bytes:
-                    temp_cleaned = os.path.join(folder, base_name + "_clean_input.tmp")
-                    with open(temp_cleaned, "wb") as out_clean:
-                        f.seek(tag_len + 10)
-                        import shutil
-                        shutil.copyfileobj(f, out_clean)
-                    source_input = temp_cleaned
-    except Exception:
         source_input = file_path
+        temp_cleaned = None
+        try:
+            with open(file_path, "rb") as f:
+                header_sample = f.read(10)
+                if header_sample.startswith(b"ID3"):
+                    tag_len = (header_sample[6] << 21) | (header_sample[7] << 14) | (header_sample[8] << 7) | header_sample[9]
+                    f.seek(tag_len + 10)
+                    next_bytes = f.read(64)
+                    if b"ftyp" in next_bytes or b"RIFF" in next_bytes or b"OggS" in next_bytes:
+                        temp_cleaned = os.path.join(stage_dir, "clean_input.tmp")
+                        with open(temp_cleaned, "wb") as out_clean:
+                            f.seek(tag_len + 10)
+                            shutil.copyfileobj(f, out_clean)
+                        source_input = temp_cleaned
+        except Exception:
+            source_input = file_path
 
-    cmd = [
-        ffmpeg_exe,
-        "-nostdin",
-        "-y",
-        "-i", source_input,
-        "-vn",
-        "-c:a", "libmp3lame",
-        "-b:a", "320k",
-        temp_target
-    ]
-    try:
+        staged_out = os.path.join(stage_dir, "converted.mp3")
+        cmd = [
+            ffmpeg_exe,
+            "-nostdin",
+            "-y",
+            "-i", source_input,
+            "-vn",
+            "-map_metadata", "-1",
+            "-c:a", "libmp3lame",
+            "-b:a", "320k",
+            "-write_xing", "1",
+            "-id3v2_version", "3",
+            staged_out,
+        ]
         subprocess.run(cmd, check=True, **_hidden_subprocess_kwargs())
-    finally:
-        if temp_cleaned and os.path.exists(temp_cleaned):
+
+        if not os.path.isfile(staged_out) or os.path.getsize(staged_out) < 1024:
+            raise RuntimeError("FFmpeg produced an empty MP3 output")
+
+        if is_same:
+            _atomic_publish(staged_out, file_path)
+            return file_path
+        _atomic_publish(staged_out, target_mp3)
+        if os.path.exists(file_path):
             try:
-                os.remove(temp_cleaned)
+                os.remove(file_path)
             except Exception:
                 pass
-
-    if is_same:
-        if os.path.exists(file_path):
-            os.remove(file_path)
-        os.rename(temp_target, file_path)
-        return file_path
-    else:
-        if os.path.exists(file_path):
-            os.remove(file_path)
         return target_mp3
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
 
 def sanitize_filename(name, max_length=120):
     if not name:
@@ -166,6 +274,10 @@ def inject_id3_tags(file_path, title, artist, album, track_num, year=None, cover
     if not os.path.exists(file_path):
         return
     ext = os.path.splitext(file_path)[1].lower()
+    if ext in NON_MEDIA_EXTENSIONS:
+        return
+    if cover_bytes:
+        cover_bytes, mime_type = _normalize_cover_bytes(cover_bytes, mime_type)
     try:
         if ext == ".flac":
             audio = FLAC(file_path)
@@ -334,76 +446,90 @@ def download_single_track(track, index, total_tracks, output_dir, album_name="",
                     )
                 return True, f"Skipped: {stem_mp3}", stem_mp3
 
-            temp_path = final_path + ".part"
-            downloaded = 0
-            start_time = time.time()
-            chunk_size = 65536
+            stage_dir = tempfile.mkdtemp(prefix="yetracker_dl_")
+            try:
+                staged_path = os.path.join(stage_dir, clean_name)
+                downloaded = 0
+                start_time = time.time()
+                chunk_size = 65536
 
-            with open(temp_path, "wb") as out_file:
-                while True:
-                    if cancel_event and cancel_event.is_set():
-                        out_file.close()
-                        if os.path.exists(temp_path):
-                            os.remove(temp_path)
-                        return False, "Cancelled", None
+                with open(staged_path, "wb") as out_file:
+                    while True:
+                        if cancel_event and cancel_event.is_set():
+                            return False, "Cancelled", None
 
-                    chunk = resp.read(chunk_size)
-                    if not chunk:
-                        break
+                        chunk = resp.read(chunk_size)
+                        if not chunk:
+                            break
 
-                    out_file.write(chunk)
-                    downloaded += len(chunk)
+                        out_file.write(chunk)
+                        downloaded += len(chunk)
 
-                    if progress_callback:
-                        elapsed = time.time() - start_time
-                        speed = downloaded / elapsed if elapsed > 0 else 0
-                        progress_callback(
-                            bytes_downloaded=downloaded,
-                            total_bytes=total_bytes,
-                            track_index=index,
-                            total_tracks=total_tracks,
-                            track_name=clean_name,
-                            speed=speed,
-                            status="Downloading"
-                        )
+                        if progress_callback:
+                            elapsed = time.time() - start_time
+                            speed = downloaded / elapsed if elapsed > 0 else 0
+                            progress_callback(
+                                bytes_downloaded=downloaded,
+                                total_bytes=total_bytes,
+                                track_index=index,
+                                total_tracks=total_tracks,
+                                track_name=clean_name,
+                                speed=speed,
+                                status="Downloading"
+                            )
 
-            if os.path.exists(final_path):
-                os.remove(final_path)
-            os.rename(temp_path, final_path)
-
-            file_ext = os.path.splitext(final_path)[1].lower()
-            ffmpeg_exe = get_ffmpeg_executable()
-
-            is_valid_mp3 = False
-            if file_ext == ".mp3":
-                try:
-                    probe = mutagen.File(final_path)
-                    if probe is not None and type(probe).__name__ == "MP3":
-                        is_valid_mp3 = True
-                except Exception:
+                file_ext = os.path.splitext(staged_path)[1].lower()
+                if file_ext not in NON_MEDIA_EXTENSIONS:
+                    ffmpeg_exe = get_ffmpeg_executable()
                     is_valid_mp3 = False
+                    if file_ext == ".mp3":
+                        try:
+                            probe = mutagen.File(staged_path)
+                            if probe is not None and type(probe).__name__ == "MP3":
+                                is_valid_mp3 = True
+                        except Exception:
+                            is_valid_mp3 = False
 
-            if (not is_valid_mp3 or file_ext in WMP_INCOMPATIBLE_EXTENSIONS) and ffmpeg_exe:
-                try:
-                    converted_path = convert_audio_to_mp3(final_path, ffmpeg_exe)
-                    final_path = converted_path
-                    clean_name = os.path.basename(final_path)
-                except Exception:
-                    pass
+                    needs_convert = (
+                        file_ext in VIDEO_TO_AUDIO_EXTENSIONS
+                        or file_ext in WMP_INCOMPATIBLE_EXTENSIONS
+                        or (file_ext == ".mp3" and not is_valid_mp3)
+                        or (not is_valid_mp3 and file_ext not in {".flac", ".m4a", ".alac"})
+                    )
+                    if needs_convert and ffmpeg_exe:
+                        if progress_callback:
+                            progress_callback(
+                                bytes_downloaded=downloaded,
+                                total_bytes=max(total_bytes, downloaded),
+                                track_index=index,
+                                total_tracks=total_tracks,
+                                track_name=clean_name,
+                                status="Converting to 320k MP3"
+                            )
+                        try:
+                            staged_path = convert_audio_to_mp3(staged_path, ffmpeg_exe)
+                            clean_name = os.path.basename(staged_path)
+                        except Exception:
+                            pass
 
-            track_title = track.get("name", clean_name.replace(".mp3", ""))
-            year_match = re.search(r'\b(19\d\d|20\d\d)\b', str(track.get("leak_date", "")) + " " + str(track.get("file_date", "")))
-            year_val = year_match.group(1) if year_match else None
+                    track_title = track.get("name", os.path.splitext(clean_name)[0])
+                    year_match = re.search(r'\b(19\d\d|20\d\d)\b', str(track.get("leak_date", "")) + " " + str(track.get("file_date", "")))
+                    year_val = year_match.group(1) if year_match else None
 
-            inject_id3_tags(
-                file_path=final_path,
-                title=track_title,
-                artist="Kanye West",
-                album=album_name,
-                track_num=index,
-                year=year_val,
-                cover_bytes=cover_bytes
-            )
+                    inject_id3_tags(
+                        file_path=staged_path,
+                        title=track_title,
+                        artist="Kanye West",
+                        album=album_name,
+                        track_num=index,
+                        year=year_val,
+                        cover_bytes=cover_bytes
+                    )
+
+                final_dest = os.path.join(output_dir, clean_name)
+                _atomic_publish(staged_path, final_dest)
+            finally:
+                shutil.rmtree(stage_dir, ignore_errors=True)
 
             library_sync.record_downloaded_track(output_dir, track, clean_name)
             return True, f"Saved: {clean_name}", clean_name

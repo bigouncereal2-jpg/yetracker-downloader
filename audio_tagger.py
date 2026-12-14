@@ -5,6 +5,8 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
+import time
 from PIL import Image
 
 import mutagen
@@ -83,44 +85,98 @@ def extract_metadata_dict(file_path):
     return metadata
 
 
+def _atomic_publish(src_path, dst_path):
+    for attempt in range(6):
+        try:
+            os.replace(src_path, dst_path)
+            return
+        except PermissionError:
+            if os.path.exists(dst_path):
+                ensure_writable(dst_path)
+            if attempt < 5:
+                time.sleep(0.15 * (attempt + 1))
+                continue
+        except OSError:
+            break
+
+    tmp_dst = dst_path + ".ytstage"
+    try:
+        shutil.copy2(src_path, tmp_dst)
+        for attempt in range(6):
+            try:
+                os.replace(tmp_dst, dst_path)
+                break
+            except PermissionError:
+                if os.path.exists(dst_path):
+                    ensure_writable(dst_path)
+                if attempt < 5:
+                    time.sleep(0.15 * (attempt + 1))
+                else:
+                    raise
+    finally:
+        if os.path.exists(tmp_dst):
+            try:
+                os.remove(tmp_dst)
+            except Exception:
+                pass
+        if os.path.exists(src_path):
+            try:
+                os.remove(src_path)
+            except Exception:
+                pass
+
+
 def convert_audio_to_mp3(file_path, ffmpeg_exe):
     folder = os.path.dirname(file_path)
     base_name = os.path.splitext(os.path.basename(file_path))[0]
     target_mp3 = os.path.join(folder, base_name + ".mp3")
-
     is_same = os.path.normpath(file_path).lower() == os.path.normpath(target_mp3).lower()
-    temp_target = os.path.join(folder, base_name + "_temp_repair.mp3") if is_same else target_mp3
 
-    cmd = [
-        ffmpeg_exe,
-        "-nostdin",
-        "-y",
-        "-i", file_path,
-        "-c:a", "libmp3lame",
-        "-b:a", "320k",
-        temp_target,
-    ]
-    run_kwargs = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-        "check": True,
-    }
-    if os.name == "nt":
-        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-        startupinfo = subprocess.STARTUPINFO()
-        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
-        run_kwargs["startupinfo"] = startupinfo
-    subprocess.run(cmd, **run_kwargs)
+    stage_dir = tempfile.mkdtemp(prefix="yetracker_tagconv_")
+    try:
+        staged_out = os.path.join(stage_dir, "converted.mp3")
+        cmd = [
+            ffmpeg_exe,
+            "-nostdin",
+            "-y",
+            "-i", file_path,
+            "-vn",
+            "-map_metadata", "-1",
+            "-c:a", "libmp3lame",
+            "-b:a", "320k",
+            "-write_xing", "1",
+            "-id3v2_version", "3",
+            staged_out,
+        ]
+        run_kwargs = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "check": True,
+        }
+        if os.name == "nt":
+            run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+            run_kwargs["startupinfo"] = startupinfo
+        subprocess.run(cmd, **run_kwargs)
 
-    if is_same:
-        os.remove(file_path)
-        os.rename(temp_target, file_path)
-        return file_path
-    if os.path.exists(file_path):
-        os.remove(file_path)
-    return target_mp3
+        if not os.path.isfile(staged_out) or os.path.getsize(staged_out) < 1024:
+            raise RuntimeError("FFmpeg produced an empty MP3 output")
+
+        if is_same:
+            _atomic_publish(staged_out, file_path)
+            return file_path
+        _atomic_publish(staged_out, target_mp3)
+        if os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except Exception:
+                pass
+        return target_mp3
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
 
 
 def clean_word_boundaries(text):

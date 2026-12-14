@@ -564,9 +564,33 @@ def download_all_album_artwork(album_name, target_dir, cache_dir=None, status_ca
     os.makedirs(target_dir, exist_ok=True)
     cover_path = os.path.join(target_dir, "cover.jpg")
 
+    bundled_path, _bundled_lbl = get_bundled_cover(album_name)
+    if bundled_path and os.path.isfile(bundled_path):
+        try:
+            with open(bundled_path, "rb") as f:
+                bundled_bytes = _normalize_to_jpeg(f.read())
+            with open(cover_path, "wb") as out:
+                out.write(bundled_bytes)
+            return bundled_bytes
+        except Exception:
+            pass
+
     if os.path.exists(cover_path):
-        with open(cover_path, "rb") as f:
-            return f.read()
+        try:
+            with open(cover_path, "rb") as f:
+                raw = f.read()
+            with Image.open(io.BytesIO(raw)) as im:
+                is_good_size = min(im.size) >= 400
+                is_rgb_jpg = (im.format or "").upper() in ("JPEG", "JPG") and im.mode == "RGB"
+            if is_good_size:
+                if is_rgb_jpg:
+                    return raw
+                fixed = _normalize_to_jpeg(raw)
+                with open(cover_path, "wb") as out:
+                    out.write(fixed)
+                return fixed
+        except Exception:
+            pass
 
     catalog = build_or_load_art_catalog(cache_dir=cache_dir)
     primary_cover_bytes = None
@@ -575,7 +599,7 @@ def download_all_album_artwork(album_name, target_dir, cache_dir=None, status_ca
         cached_jpg, label, src = fetch_and_cache_canonical_cover(album_name, cache_dir, catalog, allow_itunes=True)
         if cached_jpg and os.path.isfile(cached_jpg):
             with open(cached_jpg, "rb") as f:
-                primary_cover_bytes = f.read()
+                primary_cover_bytes = _normalize_to_jpeg(f.read())
             with open(cover_path, "wb") as out:
                 out.write(primary_cover_bytes)
             if status_callback:
